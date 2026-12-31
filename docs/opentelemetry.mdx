@@ -1,0 +1,172 @@
+---
+title: 'OpenTelemetry Tracing'
+sidebarTitle: 'OpenTelemetry'
+description: 'Export TrueForge agent runs as OpenTelemetry spans — agent, sub-agent, and tool activity with token and cost metrics, without sending prompt or tool payloads.'
+---
+
+`OpenTelemetryAgentTracing` turns a TrueForge agent run into [OpenTelemetry](https://opentelemetry.io) spans you can export to any OTLP-compatible backend (Jaeger, Tempo, Honeycomb, Datadog, an OTel Collector). It implements the same `AgentTracing` interface the harness already uses, so nothing in the runtime changes — the no-op tracer stays the default, and the adapter is opt-in.
+
+The adapter only depends on `@opentelemetry/api`, which `@truefoundry/trueforge-core` already ships. It creates no exporter, no provider, and no new dependency.
+
+## What gets traced
+
+| Span name | Fires when | Kind |
+| --- | --- | --- |
+| `trueforge.init` | Turn initialization runs | internal |
+| `trueforge.agent.run` | An agent thread starts (one root span per run) | internal |
+| `trueforge.subagent.run` | A sub-agent thread starts, nested under its parent agent span | internal |
+| `trueforge.local_tool <tool>` | A local tool executes | internal |
+| `trueforge.remote_mcp <server> <method>` | A remote MCP call runs (`initialize`, `tools/list`, `tools/call`) | client |
+
+Status is recorded on every span: `OK` on success, `ERROR` with the error category on failure. When a span is created it is ended exactly once, even across failures.
+
+## What is never recorded
+
+The adapter records metadata, never payloads:
+
+- No prompts, agent instructions, model responses, or conversation content
+- No tool inputs or tool outputs — `setOutput` is intentionally ignored
+- No API keys, tokens, passwords, or secrets
+- No error messages or stack traces by default — only the error category (for example `TypeError`)
+
+The attributes it writes are limited to: agent/sub-agent names, tool names, MCP server name/id/redacted URL, sandbox id, duration and status, and the thread metrics below.
+
+<Note>
+  Error messages and stack traces can contain user content. They are opt-in via
+  `recordErrorDetails: true` — turn it on only if your exporter is inside a boundary you trust with
+  that data.
+</Note>
+
+## Metrics
+
+`AgentThreadMetrics` from the run are mirrored onto the root agent span as `trueforge.metrics.*` attributes. They are the thread's own counters — nothing is derived or invented:
+
+| Attribute | Field |
+| --- | --- |
+| `trueforge.metrics.total_input_tokens` | `total_input_tokens` |
+| `trueforge.metrics.total_output_tokens` | `total_output_tokens` |
+| `trueforge.metrics.total_tokens` | `total_tokens` |
+| `trueforge.metrics.total_cache_read_tokens` | `total_cache_read_tokens` (when present) |
+| `trueforge.metrics.total_cache_write_tokens` | `total_cache_write_tokens` (when present) |
+| `trueforge.metrics.total_reasoning_tokens` | `total_reasoning_tokens` (when present) |
+| `trueforge.metrics.total_cost_in_usd` | `total_cost_in_usd` (when present) |
+| `trueforge.metrics.iterations` | `iterations` |
+| `trueforge.metrics.total_tool_calls` | `total_tool_calls` |
+| `trueforge.metrics.total_summarizations` | `total_summarizations` |
+| `trueforge.metrics.total_sub_agents` | `total_sub_agents` |
+
+Optional fields are only set when the runtime reported them.
+
+## Install
+
+The adapter needs no extra install. To actually export spans, add the OpenTelemetry SDK and an exporter in your host application:
+
+```bash
+npm install @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base @opentelemetry/context-async-hooks @opentelemetry/exporter-trace-otlp-http
+```
+
+## Set up a tracer provider
+
+Do this once at startup, before any agent run:
+
+```ts
+import { context } from '@opentelemetry/api';
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
+import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+
+// Required: without a context manager, child spans cannot inherit their parent across awaits.
+context.setGlobalContextManager(new AsyncLocalStorageContextManager());
+
+const provider = new NodeTracerProvider({
+  spanProcessors: [
+    new BatchSpanProcessor(new OTLPTraceExporter({ url: 'http://localhost:4318/v1/traces' })),
+  ],
+});
+provider.register();
+```
+
+On the v1 JS SDK, create the provider with no arguments and call `provider.addSpanProcessor(new BatchSpanProcessor(exporter))` instead of passing `spanProcessors`.
+
+Any exporter works — swap `OTLPTraceExporter` for your backend's exporter, or point the URL at an OTel Collector and let it fan out.
+
+## Enable the adapter
+
+Tracing is created once per run by the turn resolver. Override `createTracing()` on your `TurnResourceResolver` subclass to return the adapter instead of the default no-op:
+
+```ts
+import type { AgentTracing } from '@truefoundry/trueforge-core/core';
+import { OpenTelemetryAgentTracing } from '@truefoundry/trueforge-core/core';
+import { TurnResourceResolver } from '@truefoundry/trueforge-core/agent-session';
+
+export class TracedResolver extends TurnResourceResolver {
+  // constructor passes `deps` through to super(deps) as before
+
+  override createTracing(): AgentTracing {
+    return new OpenTelemetryAgentTracing({
+      tracerName: 'checkout-service',
+    });
+  }
+}
+```
+
+From there the harness does the rest: initialization, the root agent span, sub-agent spans, local tool spans, and remote MCP spans are all created and ended automatically. You can also pass an `AgentTracing` directly wherever an API accepts one.
+
+### Options
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `tracerName` | `'trueforge'` | Instrumentation scope name on every span, so you can filter by service |
+| `recordErrorDetails` | `false` | Opt in to exception messages and stack traces on spans |
+
+## Sub-agents and context propagation
+
+Sub-agent spans are created with their parent's context explicitly, so nesting is correct regardless of ambient state: `trueforge.subagent.run` sits under `trueforge.agent.run`, and a sub-agent's tool spans sit under the sub-agent span.
+
+`runInContext` binds an operation to its span's context. With the `AsyncLocalStorageContextManager` registered above, the active span follows the run across `await`s, so tool spans started anywhere inside the run inherit the right parent and concurrent runs stay isolated from each other.
+
+<Warning>
+  Without a registered context manager the OpenTelemetry API defaults to a no-op one. The adapter
+  then falls back to its own execution tracking: parenting still works for a single in-flight run,
+  but two runs interleaved on the same adapter instance can mis-parent tool spans. Register the
+  context manager in production.
+</Warning>
+
+## Limitations
+
+- The adapter does not register a provider, exporter, sampler, or propagator — sampling, export, and trace-context propagation across service boundaries are whatever your provider is configured to do.
+- Metrics are span attributes, not OpenTelemetry Metrics instruments. Export them through your span pipeline rather than a metrics reader.
+- Payload fields on the `AgentTracing` contract (`input`, `setOutput`) are accepted and deliberately discarded.
+- Tools with `enabled: false` (for example sub-agent spawning and user-question tools) create no span at all.
+
+## Full example
+
+```ts
+import { context } from '@opentelemetry/api';
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
+import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import type { AgentTracing } from '@truefoundry/trueforge-core/core';
+import { OpenTelemetryAgentTracing } from '@truefoundry/trueforge-core/core';
+import { TurnResourceResolver } from '@truefoundry/trueforge-core/agent-session';
+
+// 1. Context propagation — once, at startup
+context.setGlobalContextManager(new AsyncLocalStorageContextManager());
+
+// 2. Export — once, at startup
+const provider = new NodeTracerProvider({
+  spanProcessors: [
+    new BatchSpanProcessor(new OTLPTraceExporter({ url: 'http://localhost:4318/v1/traces' })),
+  ],
+});
+provider.register();
+
+// 3. Enable — per resolver
+export class TracedResolver extends TurnResourceResolver {
+  override createTracing(): AgentTracing {
+    return new OpenTelemetryAgentTracing({ tracerName: 'checkout-service' });
+  }
+}
+```

@@ -148,10 +148,14 @@ export type { AgentThreadMetrics } from './runtime/metrics';
 // Tracing
 export type {
   AgentExecutionTrace,
+  AgentLocalToolSpanInput,
   AgentLocalToolTrace,
+  AgentRemoteMcpToolSpanInput,
   AgentRemoteMcpToolTrace,
   AgentTracing,
 } from './tracing/AgentTracing';
+export { OpenTelemetryAgentTracing } from './tracing/OpenTelemetryAgentTracing';
+export type { OpenTelemetryAgentTracingOptions } from './tracing/OpenTelemetryAgentTracing';
 
 // Errors / utils
 export { AgentHarnessError, McpConnectionError, McpDcrConfigurationError } from './errors';

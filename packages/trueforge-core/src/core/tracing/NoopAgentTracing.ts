@@ -1,4 +1,11 @@
-import type { AgentExecutionTrace, AgentLocalToolTrace, AgentRemoteMcpToolTrace, AgentTracing } from './AgentTracing';
+import type {
+  AgentExecutionTrace,
+  AgentLocalToolSpanInput,
+  AgentLocalToolTrace,
+  AgentRemoteMcpToolSpanInput,
+  AgentRemoteMcpToolTrace,
+  AgentTracing,
+} from './AgentTracing';
 
 class NoopAgentExecutionTrace implements AgentExecutionTrace {
   runInContext<T>(operation: () => T): T {
@@ -64,12 +71,7 @@ export const NOOP_AGENT_TRACING: AgentTracing = {
   },
 
   async withLocalToolSpan<T>(
-    _input: {
-      displayName: string;
-      toolName: string;
-      input?: string | undefined;
-      enabled: boolean;
-    },
+    _input: AgentLocalToolSpanInput,
     operation: (span: AgentLocalToolTrace) => Promise<T>,
   ): Promise<T> {
     void _input;
@@ -77,15 +79,7 @@ export const NOOP_AGENT_TRACING: AgentTracing = {
   },
 
   async withRemoteMcpToolSpan<T>(
-    _input: {
-      method: string;
-      serverName: string;
-      serverId: string;
-      serverUrl: string;
-      toolName?: string | undefined;
-      input?: string | undefined;
-      enabled: boolean;
-    },
+    _input: AgentRemoteMcpToolSpanInput,
     operation: (span: AgentRemoteMcpToolTrace) => Promise<T>,
   ): Promise<T> {
     void _input;

@@ -20,33 +20,38 @@ export interface AgentRemoteMcpToolTrace {
   setNumberOfTools(count: number): void;
 }
 
+export interface AgentLocalToolSpanInput {
+  displayName: string;
+  toolName: string;
+  input?: string | undefined;
+  enabled: boolean;
+}
+
+export interface AgentRemoteMcpToolSpanInput {
+  // MCP method: 'initialize' | 'tools/list' | 'tools/call'.
+  method: string;
+  serverName: string;
+  serverId: string;
+  // Must already be redacted (no secrets).
+  serverUrl: string;
+  toolName?: string | undefined;
+  input?: string | undefined;
+  enabled: boolean;
+}
+
 export interface AgentTracing {
   withInitSpan<T>(operation: () => Promise<T>): Promise<T>;
 
   startRootSpan(input: string): AgentExecutionTrace;
 
   withLocalToolSpan<T>(
-    input: {
-      displayName: string;
-      toolName: string;
-      input?: string | undefined;
-      enabled: boolean;
-    },
+    input: AgentLocalToolSpanInput,
     operation: (span: AgentLocalToolTrace) => Promise<T>,
   ): Promise<T>;
 
-  // Span for a remote (url-based) MCP operation. `serverUrl` must already be redacted (no secrets).
+  // Span for a remote (url-based) MCP operation.
   withRemoteMcpToolSpan<T>(
-    input: {
-      // MCP method: 'initialize' | 'tools/list' | 'tools/call'.
-      method: string;
-      serverName: string;
-      serverId: string;
-      serverUrl: string;
-      toolName?: string | undefined;
-      input?: string | undefined;
-      enabled: boolean;
-    },
+    input: AgentRemoteMcpToolSpanInput,
     operation: (span: AgentRemoteMcpToolTrace) => Promise<T>,
   ): Promise<T>;
 }

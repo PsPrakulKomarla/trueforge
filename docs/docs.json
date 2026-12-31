@@ -64,7 +64,8 @@
                 ]
               },
               "authentication/overview",
-              "benchmarking"
+              "benchmarking",
+              "opentelemetry"
             ]
           },
           {
